@@ -1,13 +1,99 @@
-
-
 <?php
+require_once __DIR__ . '/../includes/protecao.php';
 require_once __DIR__ . '/../includes/conexao.php';
 
 $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
 
-if (!$id || $id <= 0) {
+if (!$id || $id < 1) {
     header('Location: catalogo.php');
     exit;
+}
+
+$mensagem = '';
+$erro = '';
+
+function escaparLivro($valor) {
+    return htmlspecialchars((string) $valor, ENT_QUOTES, 'UTF-8');
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    bsyncExigirUsuario();
+
+    if (!bsyncValidarCSRF($_POST['csrf_token'] ?? '')) {
+        $erro = 'Solicitação inválida. Atualize a página e tente novamente.';
+    } else {
+        try {
+            $usuarioId = (int) $_SESSION['usuario_id'];
+
+            $conexao->beginTransaction();
+
+            $consulta = $conexao->prepare(
+                "SELECT id, disponibilidade
+                 FROM livros
+                 WHERE id = :id
+                 FOR UPDATE"
+            );
+
+            $consulta->execute([':id' => $id]);
+            $livroReserva = $consulta->fetch();
+
+            if (!$livroReserva) {
+                throw new RuntimeException('Livro não encontrado.');
+            }
+
+            if ($livroReserva['disponibilidade'] !== 'disponivel') {
+                throw new RuntimeException('Este livro não está disponível para reserva.');
+            }
+
+            $verificar = $conexao->prepare(
+                "SELECT id
+                 FROM reservas
+                 WHERE usuario_id = :usuario_id
+                 AND livro_id = :livro_id
+                 AND status IN ('pendente', 'confirmada')
+                 LIMIT 1"
+            );
+
+            $verificar->execute([
+                ':usuario_id' => $usuarioId,
+                ':livro_id' => $id
+            ]);
+
+            if ($verificar->fetch()) {
+                throw new RuntimeException('Você já possui uma reserva ativa deste livro.');
+            }
+
+            $inserir = $conexao->prepare(
+                "INSERT INTO reservas (usuario_id, livro_id, status)
+                 VALUES (:usuario_id, :livro_id, 'pendente')"
+            );
+
+            $inserir->execute([
+                ':usuario_id' => $usuarioId,
+                ':livro_id' => $id
+            ]);
+
+            $conexao->commit();
+
+            header('Location: reservas.php?resultado=criada');
+            exit;
+
+        } catch (RuntimeException $e) {
+            if ($conexao->inTransaction()) {
+                $conexao->rollBack();
+            }
+
+            $erro = $e->getMessage();
+
+        } catch (PDOException $e) {
+            if ($conexao->inTransaction()) {
+                $conexao->rollBack();
+            }
+
+            error_log($e->getMessage());
+            $erro = 'Não foi possível realizar a reserva. Tente novamente.';
+        }
+    }
 }
 
 $stmt = $conexao->prepare(
@@ -23,20 +109,14 @@ if (!$livro) {
     http_response_code(404);
 }
 
-function escapar($valor) {
-    return htmlspecialchars((string) $valor, ENT_QUOTES, 'UTF-8');
-}
+$disponivel = $livro &&
+    $livro['disponibilidade'] === 'disponivel';
 
-$categoria = $livro['categoria'] ?? '';
-$disponibilidade = $livro['disponibilidade'] ?? '';
+$preco = $livro
+    ? number_format((float) $livro['preco'], 2, ',', '.')
+    : '0,00';
 
-$disponivel = in_array(
-    mb_strtolower(trim($disponibilidade), 'UTF-8'),
-    ['disponível', 'disponivel'],
-    true
-);
-
-$preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
+$tokenCSRF = bsyncTokenCSRF();
 ?>
 
 <!DOCTYPE html>
@@ -47,7 +127,7 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <title>
-        <?= $livro ? escapar($livro['titulo']) . ' | B-Sync' : 'Livro não encontrado | B-Sync' ?>
+        <?= $livro ? escaparLivro($livro['titulo']) . ' | B-Sync' : 'Livro não encontrado | B-Sync' ?>
     </title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -68,8 +148,6 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
 <body class="detalhes-page">
 
-    <!-- CABEÇALHO -->
-
     <nav class="navbar">
         <div class="container">
 
@@ -87,8 +165,6 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
         </div>
     </nav>
-
-    <!-- CONTEÚDO -->
 
     <main class="detalhes-content">
 
@@ -111,15 +187,12 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
                     </p>
 
                     <a href="catalogo.php" class="reserve-btn">
-                        <i class="bi bi-arrow-left"></i>
                         Voltar ao catálogo
                     </a>
 
                 </section>
 
             <?php else: ?>
-
-                <!-- INTRODUÇÃO -->
 
                 <section class="details-heading">
 
@@ -133,22 +206,16 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
                 </section>
 
-                <!-- DETALHES DO LIVRO -->
-
                 <section class="book-panel">
-
-                    <!-- CAPA -->
 
                     <div class="book-cover-area">
 
                         <div class="book-cover">
-
                             <div class="cover-decoration">
                                 <i class="bi bi-book-half"></i>
                             </div>
 
                             <span>B-SYNC</span>
-
                         </div>
 
                         <span class="cover-caption">
@@ -157,21 +224,17 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
                     </div>
 
-                    <!-- INFORMAÇÕES -->
-
                     <div class="book-details">
 
                         <div class="book-category">
                             <i class="bi bi-bookmark"></i>
-                            <?= escapar($categoria) ?>
+                            <?= escaparLivro($livro['categoria']) ?>
                         </div>
 
-                        <h2>
-                            <?= escapar($livro['titulo']) ?>
-                        </h2>
+                        <h2><?= escaparLivro($livro['titulo']) ?></h2>
 
                         <p class="book-author">
-                            por <?= escapar($livro['autor']) ?>
+                            por <?= escaparLivro($livro['autor']) ?>
                         </p>
 
                         <div class="book-description">
@@ -186,7 +249,7 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
                             <div class="data-item">
                                 <span>Categoria</span>
-                                <strong><?= escapar($categoria) ?></strong>
+                                <strong><?= escaparLivro($livro['categoria']) ?></strong>
                             </div>
 
                             <div class="data-item">
@@ -194,7 +257,7 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
                                 <strong class="status <?= $disponivel ? 'available' : 'unavailable' ?>">
                                     <i class="bi bi-circle-fill"></i>
-                                    <?= escapar($disponibilidade) ?>
+                                    <?= $disponivel ? 'Disponível' : 'Indisponível' ?>
                                 </strong>
                             </div>
 
@@ -205,19 +268,42 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
                         </div>
 
+                        <?php if ($erro): ?>
+                            <div class="alert alert-danger mt-3">
+                                <?= escaparLivro($erro) ?>
+                            </div>
+                        <?php endif; ?>
+
                         <div class="book-actions">
 
                             <?php if ($disponivel): ?>
 
-                                <button class="reserve-btn" type="button">
-                                    <i class="bi bi-bookmark-check"></i>
-                                    Reservar livro
-                                </button>
+                                <?php if (!empty($_SESSION['usuario_id']) && ($_SESSION['usuario_tipo'] ?? '') === 'usuario'): ?>
+
+                                    <form method="POST" action="detalhes-livro.php?id=<?= (int) $livro['id'] ?>">
+
+                                        <input type="hidden" name="csrf_token"
+                                            value="<?= escaparLivro($tokenCSRF) ?>">
+
+                                        <button class="reserve-btn" type="submit">
+                                            <i class="bi bi-bookmark-check"></i>
+                                            Reservar livro
+                                        </button>
+
+                                    </form>
+
+                                <?php else: ?>
+
+                                    <a href="login.php" class="reserve-btn">
+                                        <i class="bi bi-box-arrow-in-right"></i>
+                                        Entrar para reservar
+                                    </a>
+
+                                <?php endif; ?>
 
                             <?php else: ?>
 
                                 <button class="reserve-btn" type="button" disabled>
-                                    <i class="bi bi-bookmark-check"></i>
                                     Livro indisponível
                                 </button>
 
@@ -239,18 +325,12 @@ $preco = number_format((float) ($livro['preco'] ?? 0), 2, ',', '.');
 
     </main>
 
-    <!-- RODAPÉ -->
-
     <footer class="detalhes-footer">
-
         <div class="container">
-
             <p>
                 © 2026 B-Sync • Sistema de Gerenciamento para Livrarias
             </p>
-
         </div>
-
     </footer>
 
 </body>
