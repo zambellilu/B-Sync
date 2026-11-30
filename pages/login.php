@@ -360,10 +360,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                         </label>
 
-                        <a href="#" class="forgot-password">
-                            Esqueci minha senha
-                        </a>
-
                     </div>
 
                     <button type="submit" class="login-button">
